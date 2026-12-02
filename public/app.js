@@ -93,6 +93,21 @@ function renderStudyTimetable() {
   const plan=state.plan, completed=plan.sessions.filter(s=>s.completed).length;
   const upcoming=plan.sessions.find(s=>!s.completed && s.date>=isoDate(new Date()));
   const firstExam=[...plan.input.subjects].sort((a,b)=>a.examDate.localeCompare(b.examDate))[0];
+  const counts={hard:0,moderate:0,easy:0};
+  for(const a of plan.assessments || []) if(counts[a.difficulty]!==undefined) counts[a.difficulty]++;
+  const totalTopics=Math.max(1, (plan.assessments || []).length);
+  const hardPct=Math.round(counts.hard/totalTopics*100), modPct=Math.round(counts.moderate/totalTopics*100), easyPct=Math.max(0,100-hardPct-modPct);
+  const targetTotal=(plan.assessments || []).reduce((n,a)=>n+(a.targetBlocks||0),0);
+  const allocTotal=(plan.assessments || []).reduce((n,a)=>n+(a.allocatedBlocks||0),0);
+  const passedChecks=(plan.checks || []).filter(c=>c.passed).length;
+  const subjectBars=plan.input.subjects.map(s=>{
+    const items=(plan.assessments || []).filter(t=>t.subjectId===s.id);
+    const req=items.reduce((n,t)=>n+(t.targetBlocks||0),0);
+    const got=items.reduce((n,t)=>n+(t.allocatedBlocks||0),0);
+    const pct=req?Math.min(100,Math.round(got/req*100)):100;
+    const days=daysUntil(s.examDate);
+    return `<div class="progress-row" style="--subject-color:${color(s.id)}"><div class="row"><strong style="font-weight:500">${esc(s.name)}</strong><span>${got}/${req} blocks · ${days>0?`${days}d left`:days===0?'Today':'Past'}</span></div><div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div></div>`;
+  }).join('');
   const exams=plan.input.subjects.map(subject=>`<details class="topic-review">
     <summary><strong>${esc(subject.name)}</strong><span>Exam · ${fmtDate(subject.examDate)}</span></summary>
     ${plan.assessments.filter(t=>t.subjectId===subject.id).map(t=>`<div class="review-row"><div><strong>${esc(t.topic)}</strong> ${difficultyLabel(t.difficulty)}</div><p>${esc(t.method)}</p><small>${t.allocatedBlocks} / ${t.targetBlocks} suggested blocks</small></div>`).join('')}</details>`).join('');
@@ -101,7 +116,9 @@ function renderStudyTimetable() {
     <div><small>Daily time</small><strong>${esc(plan.setup.dailyHours)} hours</strong><span>Including breaks</span></div>
     <div><small>Progress</small><strong>${completed} / ${plan.sessions.length}</strong><span>Blocks completed</span></div></div>
     <section class="panel"><div class="panel-heading"><h2>Timetable</h2><div class="segmented"><button data-action="view-week" class="${state.view==='week'?'selected':''}">Week</button><button data-action="view-list" class="${state.view==='list'?'selected':''}">List</button></div></div>${renderCalendar()}</section>
+    <section class="panel section-space"><div class="panel-heading"><div><h2>Schedule analysis</h2><p>${hours(plan.stats?.allocatedMinutes)} hrs scheduled across ${plan.stats?.studyDays || 0} study days · ${allocTotal}/${targetTotal} blocks placed</p></div><span class="badge ${plan.checks?.some(c=>!c.passed && c.id!=='coverage')?'warn':''}">${Math.round(plan.stats?.coveragePercent || 0)}% covered</span></div><div class="panel-body"><div class="analysis-grid"><div class="analysis-card"><h3>Difficulty mix</h3><div class="analysis-bars" aria-label="Topic difficulty distribution"><span class="bar-hard" style="width:${hardPct}%"></span><span class="bar-moderate" style="width:${modPct}%"></span><span class="bar-easy" style="width:${easyPct}%"></span></div><div class="analysis-legend"><span><strong>${counts.hard}</strong> hard</span><span><strong>${counts.moderate}</strong> moderate</span><span><strong>${counts.easy}</strong> easy</span></div><p class="small muted">${plan.stats?.unscheduledMinutes ? `${hours(plan.stats.unscheduledMinutes)} hrs remain unscheduled due to deadlines or daily hours.` : 'All estimated study blocks fit before their exam dates.'}</p></div><div class="analysis-card"><h3>Subject readiness</h3>${subjectBars}</div></div></div></section>
     <section class="panel section-space"><div class="panel-heading"><h2>Topic difficulty &amp; study methods</h2><span class="small muted">First exam · ${fmtDate(firstExam.examDate)}</span></div><div class="panel-body">${exams}</div></section>
+    ${plan.checks?.length?`<section class="panel section-space"><div class="panel-heading"><div><h2>Constraint verification</h2><p>Independent checks run against every scheduled block.</p></div><span class="badge ${plan.checks.some(c=>!c.passed && c.id!=='coverage')?'warn':''}">${passedChecks}/${plan.checks.length} checks passed</span></div><div class="panel-body">${renderChecks(plan.checks)}</div></section>`:''}
     ${plan.warnings.length?`<details class="panel section-space"><summary class="panel-body">Topics needing more time (${plan.warnings.length})</summary><div class="panel-body">${renderWarnings(plan.warnings)}</div></details>`:''}`;
 }
 function renderOverview() {
@@ -339,7 +356,7 @@ document.addEventListener('keydown',event=>{
 });
 mobileLayout.addEventListener('change',()=>renderChat());
 $('#modal').addEventListener('click',event=>{if(event.target===$('#modal')){const rect=$('#modal').getBoundingClientRect();if(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom)$('#modal').close();}});
-async function boot(){try{const [health,data,promptData]=await Promise.all([api('/api/health'),api('/api/state'),api('/api/prompts')]);Object.assign(state,data);state.health=health;state.prompts=promptData.prompts;state.schema=promptData.schema;state.route=routeFromHash();state.week=monday(state.plan?.input?.startDate || state.config.startDate);render();}catch(error){$('#app').innerHTML=`<div class="boot"><span class="brand-symbol">S</span><h1>Let’s reconnect.</h1><p class="muted" style="text-align:center;max-width:420px;padding:0 20px">${esc(error.message)}</p><button class="button" id="retry">Try again</button></div>`;$('#retry').addEventListener('click',boot);}}
-const setup=createSetup({state,post,esc,icon,render,toast,isoDate,monday});
+async function boot(){try{const [health,data,promptData]=await Promise.all([api('/api/health'),api('/api/state'),api('/api/prompts')]);Object.assign(state,data);state.health=health;state.mode=health?.ai?.configured?'ai':'engine';state.prompts=promptData.prompts;state.schema=promptData.schema;state.route=routeFromHash();state.week=monday(state.plan?.input?.startDate || state.config.startDate);render();}catch(error){$('#app').innerHTML=`<div class="boot"><span class="brand-symbol">S</span><h1>Let’s reconnect.</h1><p class="muted" style="text-align:center;max-width:420px;padding:0 20px">${esc(error.message)}</p><button class="button" id="retry">Try again</button></div>`;$('#retry').addEventListener('click',boot);}}
+const setup=createSetup({state,api,post,esc,icon,render,toast,isoDate,monday});
 const features=createFeatures({state,api,post,saveConfig,render,toast,icon,esc});
 boot();

@@ -1,5 +1,5 @@
 import { openProviderStore, testProvider, requestProvider } from './provider.mjs';
-import {prepareIntake, timetablePrompt, plannerRole, timetableSchema, applyTimetable} from './intake.mjs';
+import {prepareIntake, timetablePrompt, masterPromptMarkdown, plannerRole, timetableSchema, applyTimetable} from './intake.mjs';
 import { extractSyllabus } from './syllabus.mjs';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -140,7 +140,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || resolve(root
         if (req.method === 'POST' && url.pathname === '/api/syllabus/extract') return send(res, 200, await extractSyllabus({ ...body, provider: providers.read(), env, fetchImpl }));
         if (req.method === 'POST' && url.pathname === '/api/intake/prepare') {
           const draft = prepareIntake(body);
-          state.intake = {draft, prompt:timetablePrompt(draft), base:plannerFingerprint(state)};
+          state.intake = {draft, prompt:timetablePrompt(draft), masterMarkdown:masterPromptMarkdown(draft), base:plannerFingerprint(state)};
           await store.save(state);
           return send(res, 200, state.intake);
         }

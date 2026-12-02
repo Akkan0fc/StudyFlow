@@ -19,14 +19,29 @@ export function prepareIntake(raw) {
     if (!validDate(course.examDate) || course.examDate <= raw.startDate) fail(name+' needs an exam date after the first study day.');
     if (!Array.isArray(course.topics) || !course.topics.length || course.topics.length > 50 ||
         course.topics.some(t => typeof t !== 'string' || !t.trim() || t.trim().length > 200)) fail('Review '+name+': use 1–50 topics, each up to 200 characters.');
-    return {id:'s'+(i+1), name, examDate:course.examDate, topics:[...new Set(course.topics.map(t => t.trim()))]};
+    const code = typeof course?.code === 'string' && course.code.trim() ? course.code.trim().slice(0,40) : '';
+    return {id:'s'+(i+1), name, ...(code ? {code} : {}), examDate:course.examDate, topics:[...new Set(course.topics.map(t => t.trim()))]};
   });
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(raw.startTime)) fail('Choose a valid daily start time.');
   const minutes = raw.dailyHours * 60;
   if (typeof raw.dailyHours !== 'number' || !Number.isInteger(minutes) || minutes < 15 || minutes > 960) fail('Enter 0.25–16 available hours per day in whole minutes.');
   const [hour,minute] = raw.startTime.split(':').map(Number);
   if (hour*60+minute+minutes > 1440) fail('Choose an earlier start time so your daily study window ends by midnight.');
-  return {id:randomUUID(), startDate:raw.startDate, startTime:raw.startTime, dailyHours:raw.dailyHours, courses};
+  const docs = raw.documents && typeof raw.documents === 'object' ? {
+    syllabi: Array.isArray(raw.documents.syllabi) ? raw.documents.syllabi.slice(0, 10).map(d => ({
+      filename: String(d?.filename || 'syllabus').slice(0, 120),
+      text: String(d?.text || '').slice(0, 20000),
+    })).filter(d => d.text.trim()) : [],
+    datesheet: raw.documents.datesheet && typeof raw.documents.datesheet === 'object' ? {
+      filename: String(raw.documents.datesheet.filename || 'datesheet').slice(0, 120),
+      totalCount: Number(raw.documents.datesheet.totalCount) || 0,
+      matched: Array.isArray(raw.documents.datesheet.matched) ? raw.documents.datesheet.matched.slice(0, 40).map(r => ({
+        date: String(r?.date || '').slice(0, 20),
+        label: String(r?.label || '').slice(0, 240),
+      })) : [],
+    } : null,
+  } : null;
+  return {id:randomUUID(), startDate:raw.startDate, startTime:raw.startTime, dailyHours:raw.dailyHours, courses, ...(docs && (docs.syllabi.length || docs.datesheet) ? {documents:docs} : {})};
 }
 
 function blockLayout(draft) {
@@ -75,6 +90,85 @@ ${dates.map((d,i)=>d+' → '+(i*times.length+1)+(times.length>1?' through '+((i+
 
 Syllabus and exam dates:
 ${JSON.stringify(courses)}`;
+}
+
+export function masterPromptMarkdown(draft) {
+  const {dates,times} = blockLayout(draft);
+  const courses = draft.courses.map(course => ({name:course.name, ...(course.code ? {code:course.code} : {}), exam:course.examDate,
+    topics:course.topics.map((title,i) => ({key:course.id+'.'+(i+1), title}))}));
+  const subjectMarkdown = draft.courses.map(course => {
+    const header = `### ${course.code ? `${course.code} · ` : ''}${course.name} (Exam: \`${course.examDate}\`)`;
+    return `${header}\n${course.topics.map((t,i) => `- \`${course.id}.${i+1}\` — ${t}`).join('\n')}`;
+  }).join('\n\n');
+  const parsedSyllabi = draft.documents?.syllabi?.length
+    ? `\n\n---\n\n## Parsed Syllabus Document Text\n\n${draft.documents.syllabi.map(doc => `### ${doc.filename}\n\n\`\`\`text\n${doc.text}\n\`\`\``).join('\n\n')}`
+    : '';
+  const ds = draft.documents?.datesheet;
+  const parsedDatesheet = ds
+    ? `\n\n---\n\n## Parsed Exam Date Sheet (${ds.filename})\n\nMatched **${ds.matched.length}** entries for your subjects (out of **${ds.totalCount}** total entries in the file):\n\n${ds.matched.length ? ds.matched.map(r => `- **${r.date}** — ${r.label}`).join('\n') : '_No automatic date-sheet row matches; using the verified exam dates listed above._'}`
+    : '';
+  return `# StudyFlow Master Planning Prompt
+
+Paste or upload this entire file into **ChatGPT, Gemini, Claude, or any web AI**.
+
+## Master Instructions for the AI
+
+You are an expert academic study planner. Build a personalized, constraint-verified study timetable from the student's **parsed syllabus**, **exam date sheet**, **reviewed topic list**, and **available study blocks** below.
+
+1. **Difficulty & Realistic Blocks:** Estimate each topic's difficulty (\`easy\`, \`moderate\`, or \`hard\`) based on conceptual depth, prerequisites, and practice needed. Set \`targetBlocks\` (integer \`1\`–\`100\`) to the realistic number of study blocks that topic needs.
+2. **Scheduling Rules (Strict):**
+   - Slot numbers are **1-based** and map to the exact dates and times in the **Available Study Slots** table below.
+   - Use each slot number **at most once** across the entire timetable.
+   - Schedule a topic **only on dates strictly before** that subject's exam date.
+   - Introduce foundational/prerequisite topics earlier, revisit hard topics for revision, and balance competing exam deadlines.
+   - Provide one concrete, actionable \`method\` (up to 240 characters) for every topic.
+   - Include **every topic key** (\`s1.1\`, \`s1.2\`, …) **exactly once**, with \`slots.length <= targetBlocks\`. If time is tight, keep \`targetBlocks\` honest, schedule the highest-value blocks, and leave lower-priority \`slots\` empty (\`[]\`).
+
+## Required Output File (\`studyflow-plan.json\`)
+
+Return a **downloadable file named \`studyflow-plan.json\`** (or a single \`\`\`json\`\`\` code block if your interface cannot attach files) so the student can drag and drop it directly into StudyFlow.
+
+Use this **exact JSON schema** and preserve the exact \`draftId\`:
+
+\`\`\`json
+{
+  "draftId": "${draft.id}",
+  "topics": [
+    {
+      "key": "s1.1",
+      "difficulty": "easy | moderate | hard",
+      "method": "Specific active study or practice activity (max 240 chars)",
+      "targetBlocks": 2,
+      "slots": [1, 3]
+    }
+  ]
+}
+\`\`\`
+
+---
+
+## Study Budget & Available Study Slots
+
+- **First study day:** \`${draft.startDate}\`
+- **Daily study budget (including 10-min breaks):** \`${draft.dailyHours} hours\`
+- **Daily block times:** ${times.map(t=>`\`${t.start}–${t.end}\``).join(', ')}
+
+| Date | Available Slot Numbers |
+|---|---|
+${dates.map((d,i)=>`| \`${d}\` | ${i*times.length+1}${times.length>1?' through '+((i+1)*times.length):''} |`).join('\n')}
+
+---
+
+## Reviewed Subjects, Exam Dates & Topic Keys
+
+${subjectMarkdown}
+
+### Structured Topic Mapping Input
+
+\`\`\`json
+${JSON.stringify(courses, null, 2)}
+\`\`\`${parsedSyllabi}${parsedDatesheet}
+`;
 }
 
 export function applyTimetable(draft, answer, source, model = null) {

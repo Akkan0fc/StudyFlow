@@ -121,3 +121,22 @@ test('grouped PDF/multi-branch date sheets filter only the student subjects and 
   assert.equal(matchExam({name:'Operating Systems',code:'CS202'},dates,2),'2026-12-17');
   assert.equal(matchCourseRows({name:'Fluid Mechanics',code:'CS999'},dates).length,0);
 });
+test('intake prepare builds master .md prompt with parsed syllabus text and matched date sheet',async t=>{
+  const dataDir=await directory(t);
+  const app=await createApp({dataDir,env:{}});
+  const prep=await request(app,'/api/intake/prepare',{
+    ...input,
+    courses:[{name:'Algorithms',code:'CS201',examDate:'2027-02-03',topics:['Recursion','Dynamic programming']}],
+    documents:{
+      syllabi:[{filename:'algo.pdf',text:'CS201: Algorithms\nUnit I: Recursion\nUnit II: Dynamic programming'}],
+      datesheet:{filename:'exams.pdf',totalCount:14,matched:[{date:'2027-02-03',label:'CS-201 Algorithms'}]}
+    }
+  });
+  assert.equal(prep.status,200);
+  assert.match(prep.body.masterMarkdown,/StudyFlow Master Planning Prompt/);
+  assert.match(prep.body.masterMarkdown,/studyflow-plan\.json/);
+  assert.match(prep.body.masterMarkdown,/Parsed Syllabus Document Text/);
+  assert.match(prep.body.masterMarkdown,/algo\.pdf/);
+  assert.match(prep.body.masterMarkdown,/Parsed Exam Date Sheet \(exams\.pdf\)/);
+  assert.match(prep.body.masterMarkdown,/Matched \*\*1\*\* entries.*14/);
+});
