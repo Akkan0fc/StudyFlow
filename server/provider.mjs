@@ -179,13 +179,14 @@ function readChatContent(content) {
 }
 
 /** Supports OpenAI Responses, OpenAI-compatible Chat Completions, Google Gemini, and Anthropic Claude. */
-export async function requestProvider({ provider, env = process.env, fetchImpl = fetch, instructions, input, schema, schemaName = 'result', structured = true, maxOutputTokens = 16000 }) {
+export async function requestProvider({ provider, env = process.env, fetchImpl = fetch, instructions, input, schema, schemaName = 'result', structured = true, maxOutputTokens = 16000, attachments = [] }) {
   const settings = provider ? normalizeProvider(provider) : providerFromEnv(env);
   const status = publicProvider(settings);
   if (!status.configured) throw fail('AI is not configured. Save provider settings, or add an API key in .env. The local constraint engine is available now.', 503);
   const label = providerPresets[settings.provider]?.label || 'AI provider';
   const useSchema = Boolean(structured && schema && settings.structuredOutputs);
   const system = instructions + (structured && schema && !useSchema ? `\nReturn only JSON matching this schema:\n${JSON.stringify(schema)}` : '');
+  const files = Array.isArray(attachments) ? attachments : [];
 
   let url = settings.endpoint;
   let headers = { 'Content-Type': 'application/json' };
@@ -197,7 +198,7 @@ export async function requestProvider({ provider, env = process.env, fetchImpl =
     if (settings.apiKey) headers['x-goog-api-key'] = settings.apiKey;
     body = {
       systemInstruction: { parts: [{ text: system }] },
-      contents: [{ role: 'user', parts: [{ text: input }] }],
+      contents: [{ role: 'user', parts: [{ text: input }, ...files.map(att => ({ inlineData: { mimeType: att.mimeType, data: att.base64 } }))] }],
       generationConfig: {
         maxOutputTokens,
         ...(structured && schema ? {
@@ -209,23 +210,34 @@ export async function requestProvider({ provider, env = process.env, fetchImpl =
   } else if (settings.protocol === 'anthropic') {
     if (settings.apiKey) headers['x-api-key'] = settings.apiKey;
     headers['anthropic-version'] = '2023-06-01';
+    const userContent = files.length
+      ? [{ type: 'text', text: input }, ...files.map(att => ({ type: att.mimeType === 'application/pdf' ? 'document' : 'image', source: { type: 'base64', media_type: att.mimeType, data: att.base64 } }))]
+      : input;
     body = {
       model: settings.model,
       max_tokens: Math.min(maxOutputTokens, 8192),
       system,
-      messages: [{ role: 'user', content: input }],
+      messages: [{ role: 'user', content: userContent }],
     };
   } else if (settings.protocol === 'responses') {
     if (settings.apiKey) headers.Authorization = `Bearer ${settings.apiKey}`;
+    const responseInput = files.length
+      ? [{ role: 'user', content: [{ type: 'input_text', text: input }, ...files.map(att => att.mimeType === 'application/pdf'
+          ? { type: 'input_file', filename: att.filename || 'document.pdf', file_data: `data:application/pdf;base64,${att.base64}` }
+          : { type: 'input_image', image_url: `data:${att.mimeType};base64,${att.base64}` })] }]
+      : input;
     body = {
-      model: settings.model, store: false, instructions: system, input, max_output_tokens: maxOutputTokens,
+      model: settings.model, store: false, instructions: system, input: responseInput, max_output_tokens: maxOutputTokens,
       ...(useSchema ? { text: { format: { type: 'json_schema', name: schemaName, strict: true, schema } } } : {}),
     };
   } else {
     if (settings.apiKey) headers.Authorization = `Bearer ${settings.apiKey}`;
+    const userContent = files.length
+      ? [{ type: 'text', text: input }, ...files.map(att => ({ type: 'image_url', image_url: { url: `data:${att.mimeType};base64,${att.base64}` } }))]
+      : input;
     body = {
       model: settings.model,
-      messages: [{ role: 'system', content: system }, { role: 'user', content: input }],
+      messages: [{ role: 'system', content: system }, { role: 'user', content: userContent }],
       ...(settings.provider === 'openai' ? { max_completion_tokens: maxOutputTokens, store: false } : { max_tokens: Math.min(maxOutputTokens, 8192) }),
       ...(useSchema ? { response_format: { type: 'json_schema', json_schema: { name: schemaName, strict: true, schema } } } : {}),
     };

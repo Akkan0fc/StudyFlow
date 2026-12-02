@@ -1,9 +1,35 @@
-const courseFiles = '.pdf,.docx,.txt,.md';
+const courseFiles = '.pdf,.docx,.txt,.md,.png,.jpg,.jpeg,.webp';
 const normalize = text => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+const compactCode = text => String(text || '').toLowerCase().replace(/[^a-z0-9]+/g,'');
+const stopWords = new Set(['and','of','for','the','in','to','with','on','a','an','paper','course','subject','lab','theory','practical']);
+const stem = word => word.length > 3 ? word.replace(/s$/,'') : word;
+const keywords = text => normalize(text).split(/\s+/).filter(w => w.length >= 2 && !stopWords.has(w)).map(stem);
+const rowCodes = label => (String(label || '').match(/\b[a-z]{2,6}[- ]?\d{2,4}[a-z]?\b/gi) || []).map(compactCode);
+
+export function matchCourseRows(course, dates) {
+  const code = compactCode(course?.code);
+  const nameNorm = normalize(course?.name || '');
+  const nameTokens = keywords(course?.name || '');
+  const codeMatches = code ? dates.filter(row => rowCodes(row.label).includes(code)) : [];
+  if (codeMatches.length) return codeMatches;
+  const exactMatches = nameNorm ? dates.filter(row => {
+    if (!(' '+normalize(row.label)+' ').includes(' '+nameNorm+' ')) return false;
+    const codes = rowCodes(row.label);
+    return !code || !codes.length || codes.includes(code);
+  }) : [];
+  if (exactMatches.length) return exactMatches;
+  if (nameTokens.length < 2) return [];
+  return dates.filter(row => {
+    const codes = rowCodes(row.label);
+    if (code && codes.length && !codes.includes(code)) return false;
+    const rowWords = new Set(keywords(row.label));
+    const hits = nameTokens.filter(t => rowWords.has(t)).length;
+    return hits === nameTokens.length || (nameTokens.length >= 3 && hits / nameTokens.length >= 0.75);
+  });
+}
 
 export function matchExam(course, dates, courseCount) {
-  const terms = [course.name, course.code || ''].map(normalize).filter(Boolean);
-  const matches = dates.filter(row => terms.some(term => (' '+normalize(row.label)+' ').includes(' '+term+' ')));
+  const matches = matchCourseRows(course, dates);
   const candidates = [...new Set((matches.length ? matches : courseCount===1 && dates.length===1 ? dates : []).map(row=>row.date))];
   return candidates.length===1 ? candidates[0] : '';
 }
@@ -26,14 +52,31 @@ export function createSetup({state, post, esc, icon, render, toast, isoDate, mon
     return `<label class="setup-upload">${icon('file',22)}<span><strong>${label}</strong><small>${accept.slice(1).replaceAll(',.',' · ').toUpperCase()} · 5 MB per file</small></span><input type="file" data-setup-file="${id}" accept="${accept}" ${multiple?'multiple':''}></label>`;
   }
   function courseCard(course,i) {
+    const candidateRows = dates.length && !course.examDate ? matchCourseRows(course, dates) : [];
+    const dropdownRows = candidateRows.length ? candidateRows : dates;
     return `<article class="setup-course" data-course="${i}">
       <div class="setup-course-heading"><label class="field"><span>Subject${course.autoDetected?' (auto-detected)':''}${course.code?' · '+esc(course.code):''}</span><input data-key="name" maxlength="120" required value="${esc(course.name)}"></label>
       <label class="field"><span>Exam date</span><input data-key="examDate" type="date" required value="${esc(course.examDate)}"></label>
       <button type="button" class="icon-button" data-setup-action="remove" aria-label="Remove ${esc(course.name)}">${icon('close',16)}</button></div>
-      ${dates.length && !course.examDate ? `<label class="field"><span>Choose from the date sheet</span><select data-key="sheetDate"><option value="">Select an exam</option>${dates.map(row=>`<option value="${esc(row.date)}">${esc(row.label)}</option>`).join('')}</select></label>` : ''}
+      ${dates.length && !course.examDate ? `<label class="field"><span>${candidateRows.length?'Matching dates in sheet':'Choose from the date sheet'}</span><select data-key="sheetDate"><option value="">Select an exam</option>${dropdownRows.map(row=>`<option value="${esc(row.date)}">${esc(row.label)}</option>`).join('')}</select></label>` : ''}
       <details><summary>Review topics (${course.topics.length})</summary><label class="field"><span>One topic per line</span><textarea rows="5" data-key="topics">${esc(course.topics.join('\n'))}</textarea></label></details>
       ${course.warnings?.length ? `<p class="small muted">${esc(course.warnings.join(' '))}</p>` : ''}
     </article>`;
+  }
+  function dateSummary() {
+    if (!dates.length) return '';
+    if (!form.courses.length) {
+      return `<details><summary>Dates found (${dates.length})</summary><ul class="setup-dates">${dates.map(row=>`<li><time>${esc(row.date)}</time> ${esc(row.label)}</li>`).join('')}</ul></details><p class="small muted">Upload your syllabus files to automatically filter only your subjects.</p>`;
+    }
+    const matched = [];
+    const seen = new Set();
+    for (const course of form.courses) {
+      for (const row of matchCourseRows(course, dates)) {
+        const key = row.date+'|'+row.label;
+        if (!seen.has(key)) { seen.add(key); matched.push(row); }
+      }
+    }
+    return `<details open><summary>Your subjects in date sheet (${matched.length} matched · ${dates.length} total)</summary>${matched.length?`<ul class="setup-dates">${matched.map(row=>`<li><time>${esc(row.date)}</time> ${esc(row.label)}</li>`).join('')}</ul>`:'<p class="small muted">No automatic subject matches found; select or enter dates beside each subject below.</p>'}</details>`;
   }
   function handoff() {
     return `<section class="panel setup-handoff" id="plan-handoff"><div class="panel-heading"><h2>Finish with a web AI</h2><button class="button light" data-setup-action="edit">Edit inputs</button></div>
@@ -55,8 +98,8 @@ export function createSetup({state, post, esc, icon, render, toast, isoDate, mon
       ${handoffReady ? handoff() : `<form id="study-setup"><div class="setup-grid"><section class="panel"><div class="panel-heading"><h2>Syllabus &amp; exams</h2>${icon('book',19)}</div><div class="panel-body">
       ${upload('Upload syllabus files','courses',courseFiles,true)}
       ${upload(sheet?'Date sheet · '+esc(sheet):'Upload a date sheet (optional)','dates',courseFiles+',.csv')}
-      <p class="small muted">Use a text-based document, or enter the exam date beside each subject.</p>
-      ${dates.length?`<details><summary>Dates found (${dates.length})</summary><ul class="setup-dates">${dates.map(row=>`<li><time>${esc(row.date)}</time> ${esc(row.label)}</li>`).join('')}</ul></details>`:''}
+      <p class="small muted">Supports text PDFs, DOCX, TXT, Markdown, CSV — and scanned PDFs or photos (with Tesseract or a connected AI provider).</p>
+      ${dateSummary()}
       ${form.courses.map(courseCard).join('')}
       </div></section><section class="panel"><div class="panel-heading"><h2>Your study time</h2>${icon('clock',19)}</div><div class="panel-body setup-time">
       <label class="field"><span>How many hours do you have per day?</span><input type="number" min="0.25" max="16" step="0.25" placeholder="e.g. 2.5" data-key="dailyHours" required value="${esc(form.dailyHours)}"><small>Includes 10-minute breaks between blocks.</small></label>
@@ -122,6 +165,8 @@ export function createSetup({state, post, esc, icon, render, toast, isoDate, mon
         const result = await readDocument(files[0],'dates'); dates = result.dates; sheet = files[0].name;
         matchDates();
         if (!dates.length) throw new Error('No dates with a year were found. Enter the exam dates beside your subjects.');
+        const matchedCount = form.courses.filter(c => matchExam(c, dates, form.courses.length)).length;
+        toast(form.courses.length ? `Matched ${matchedCount} of ${form.courses.length} subject${form.courses.length>1?'s':''} from ${dates.length} date-sheet entries.` : `Found ${dates.length} exam dates. Upload your syllabus to filter your subjects.`);
       } else {
         let detected = 0;
         for (const file of files) {

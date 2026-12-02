@@ -55,3 +55,22 @@ test('auto-detects subjects from course codes, numbered labels, boilerplate head
   assert.equal(plainWithMeta.subjectName, 'Compiler Design');
   assert.equal(plainWithMeta.code, 'CS401');
 });
+test('scanned PDF and image date sheets fall back to connected AI OCR when configured',async()=>{
+  let sent;
+  const r = await extractSyllabus({
+    filename:'scan.pdf',
+    kind:'dates',
+    base64:Buffer.from(pdf('')).toString('base64'),
+    provider:{provider:'gemini',protocol:'gemini',endpoint:'',model:'gemini-2.5-flash',apiKey:'AIzaDemo',structuredOutputs:true},
+    fetchImpl:async(url,opts)=>{
+      sent={url,body:JSON.parse(opts.body)};
+      return {ok:true,json:async()=>({candidates:[{finishReason:'STOP',content:{parts:[{text:'14 December 2026\nCS-201 Data Structures and Algorithms\nME-204 Fluid Mechanics'}]}}]})};
+    }
+  });
+  assert.match(sent.url,/:generateContent$/);
+  assert.equal(sent.body.contents[0].parts[1].inlineData.mimeType,'application/pdf');
+  assert.equal(r.dates.length,2);
+  assert.equal(r.dates[0].date,'2026-12-14');
+  assert.match(r.dates[0].label,/CS-201/);
+  await assert.rejects(extractSyllabus(upload('fake.png','notPNG')),/readable image/);
+});

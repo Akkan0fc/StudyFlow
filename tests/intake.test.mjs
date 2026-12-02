@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {createApp} from '../server/index.mjs';
 import {sampleConfig} from '../server/defaults.mjs';
 import {openStore} from '../server/store.mjs';
-import {matchExam} from '../public/planner-setup.js';
+import {matchExam,matchCourseRows} from '../public/planner-setup.js';
 import {extractSyllabus} from '../server/syllabus.mjs';
 import {prepareIntake,applyTimetable} from '../server/intake.mjs';
 
@@ -102,4 +102,22 @@ test('legacy demo is archived while edited subject data is retained',async t=>{
     assert.equal(state.config.subjects.length,custom?4:0);
     assert.equal((await readdir(dir)).some(f=>f.startsWith('template-backup-')),!custom);
   }
+});
+test('grouped PDF/multi-branch date sheets filter only the student subjects and ignore other codes',async()=>{
+  const sheet = [
+    'Controller of Examinations',
+    '14 December 2026 (Monday)',
+    'CS-201 Data Structures & Algorithms (Morning 09:30 - 12:30)',
+    'ME-204 Fluid Mechanics (Afternoon 14:00 - 17:00)',
+    '16 December 2026 (Wednesday)',
+    'IT-202 Operating Systems (Morning 09:30 - 12:30)',
+    '17 December 2026 (Thursday)',
+    'CS-202 Operating Systems (Morning 09:30 - 12:30)',
+    'CE-205 Structural Analysis (Afternoon 14:00 - 17:00)',
+  ].join('\n');
+  const {dates} = await file('datesheet.txt',sheet,'dates');
+  assert.equal(dates.length,5);
+  assert.equal(matchExam({name:'Data Structures and Algorithms',code:'CS201'},dates,2),'2026-12-14');
+  assert.equal(matchExam({name:'Operating Systems',code:'CS202'},dates,2),'2026-12-17');
+  assert.equal(matchCourseRows({name:'Fluid Mechanics',code:'CS999'},dates).length,0);
 });

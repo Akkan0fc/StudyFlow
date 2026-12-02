@@ -137,7 +137,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || resolve(root
         const state = store.read();
         if (req.method === 'PUT' && url.pathname === '/api/provider') return send(res, 200, {settings:await providers.save(body)});
         if (req.method === 'POST' && url.pathname === '/api/provider/test') return send(res, 200, {...await testProvider(providers.read(), {fetchImpl}), settings:providers.public()});
-        if (req.method === 'POST' && url.pathname === '/api/syllabus/extract') return send(res, 200, await extractSyllabus(body));
+        if (req.method === 'POST' && url.pathname === '/api/syllabus/extract') return send(res, 200, await extractSyllabus({ ...body, provider: providers.read(), env, fetchImpl }));
         if (req.method === 'POST' && url.pathname === '/api/intake/prepare') {
           const draft = prepareIntake(body);
           state.intake = {draft, prompt:timetablePrompt(draft), base:plannerFingerprint(state)};

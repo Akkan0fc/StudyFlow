@@ -1,6 +1,12 @@
 import {examDates} from './exam-dates.mjs';
-import {spawn} from 'node:child_process';
+import {providerFromEnv, publicProvider, requestProvider} from './provider.mjs';
+import {spawn, execFile} from 'node:child_process';
+import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
+const exec = promisify(execFile);
 const fail=(message,status=400)=>Object.assign(new Error(message),{status});
 const cleanHeader = line => line.trim().replace(/^#{1,6}\s+/, '').replace(/\*\*|__/g, '').trim();
 const unitPattern = /^(?:unit|module|chapter)\s+[\divxlc]+\b/i;
@@ -63,22 +69,70 @@ export function topicCandidates(text) {
   if(topics.length>50)warnings.push('More than 50 topics were found. Review the first 50, or import separate subjects.');
   return {topics:topics.slice(0,50),warnings:[...new Set(warnings)]};
 }
-export async function extractSyllabus({filename,base64,kind='syllabus'}={}) {
+const imageMime = {png:'image/png', jpg:'image/jpeg', jpeg:'image/jpeg', webp:'image/webp'};
+function validImage(ext, data) {
+  if (ext === 'png') return data.length >= 8 && data.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  if (ext === 'jpg' || ext === 'jpeg') return data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff;
+  if (ext === 'webp') return data.length >= 12 && data.subarray(0, 4).toString() === 'RIFF' && data.subarray(8, 12).toString() === 'WEBP';
+  return false;
+}
+async function renderPdfPngs(data) {
+  const dir = await mkdtemp(join(tmpdir(), 'studyflow-ai-ocr-'));
+  try {
+    const pdfPath = join(dir, 'doc.pdf');
+    await writeFile(pdfPath, data);
+    await exec('pdftoppm', ['-png', '-r', '160', '-f', '1', '-l', '6', pdfPath, join(dir, 'page')], {timeout: 15000});
+    const pages = (await readdir(dir)).filter(f => f.startsWith('page-') && f.endsWith('.png')).sort();
+    return Promise.all(pages.map(async p => ({mimeType:'image/png', filename:p, base64:(await readFile(join(dir, p))).toString('base64')})));
+  } catch {
+    return [];
+  } finally {
+    await rm(dir, {recursive:true, force:true}).catch(() => {});
+  }
+}
+async function ocrWithProvider({data, ext, base64, filename, kind, provider, env, fetchImpl}) {
+  const settings = provider || (env ? providerFromEnv(env) : null);
+  if (!settings || !publicProvider(settings).configured) return '';
+  let attachments = [];
+  if (ext === 'pdf') {
+    attachments = settings.protocol === 'chat-completions'
+      ? await renderPdfPngs(data)
+      : [{mimeType:'application/pdf', filename, base64}];
+  } else if (imageMime[ext]) {
+    attachments = [{mimeType:imageMime[ext], filename, base64}];
+  }
+  if (!attachments.length) return '';
+  const instructions = 'You perform verbatim OCR transcription. Read the attached document and return only the extracted plain text, keeping each table row, course code, subject name, topic, or exam date cleanly on its own line. Do not summarize or add commentary.';
+  const input = kind === 'dates'
+    ? 'Transcribe all exam dates, course codes, subject names, and timings from this date sheet, one entry per line.'
+    : 'Transcribe all course codes, subject titles, exam dates, and syllabus topics from this document verbatim, one item per line.';
+  try {
+    const res = await requestProvider({provider:settings, env, fetchImpl, instructions, input, structured:false, maxOutputTokens:8000, attachments});
+    return res.rawOutput || '';
+  } catch {
+    return '';
+  }
+}
+export async function extractSyllabus({filename,base64,kind='syllabus',provider,env,fetchImpl}={}) {
   if(typeof filename!=='string'||!filename.trim()||filename.length>240)throw fail('Choose a syllabus file with a short filename.');
-  const ext=filename.toLowerCase().match(/\.(pdf|docx|txt|md|csv)$/)?.[1];
-  if(!ext || (ext==='csv' && kind!=='dates'))throw fail('Use a PDF, DOCX, TXT or Markdown syllabus.');
+  const ext=filename.toLowerCase().match(/\.(pdf|docx|txt|md|csv|png|jpe?g|webp)$/)?.[1];
+  if(!ext || (ext==='csv' && kind!=='dates'))throw fail('Use a PDF, DOCX, TXT, Markdown, or image syllabus.');
   if(typeof base64!=='string'||!base64.length||base64.length>7_000_000)throw fail('Upload a non-empty file up to 5 MB.',413);
   if(base64.length%4 || /[^A-Za-z0-9+/=]/.test(base64))throw fail('The file encoding is invalid. Select the file again.');
   const data=Buffer.from(base64,'base64');if(!data.length||data.length>5*1024*1024)throw fail('Upload a non-empty file up to 5 MB.',413);
   if(data.toString('base64')!==base64)throw fail('The file encoding is invalid. Select the file again.');
   if(ext==='pdf'&&!data.subarray(0,1024).includes(Buffer.from('%PDF-')))throw fail('This file is not a readable PDF.',422);
+  if(imageMime[ext]&&!validImage(ext,data))throw fail('This file is not a readable image.',422);
   if(ext==='docx')validateZip(data);
   let text;
   if(['txt','md','csv'].includes(ext)) {
     try{text=new TextDecoder('utf-8',{fatal:true}).decode(data);}catch{throw fail('Save the text syllabus as UTF-8 and try again.',422);}
   } else text=await parseDocument(data,ext,kind);
   text=text.replace(/\0/g,'').trim();
-  if(text.length<5)throw fail('No readable text was found. Scanned PDFs need OCR first; upload a text-based PDF, DOCX or TXT file.',422);
+  if(text.length<5 && (ext==='pdf' || imageMime[ext])) {
+    text=(await ocrWithProvider({data,ext,base64,filename:filename.split(/[\\/]/).at(-1),kind,provider,env,fetchImpl})).replace(/\0/g,'').trim();
+  }
+  if(text.length<5)throw fail('No readable text was found. Scanned PDFs and images need OCR first (connect Gemini, Claude, or OpenAI in AI settings for automatic OCR, or install Tesseract locally), or upload a text-based PDF, DOCX, TXT, or CSV.',422);
   if(text.length>100000)throw fail('The extracted syllabus exceeds 100,000 characters. Upload a smaller subject section.',413);
   if (kind === 'dates') return {dates:examDates(text), text};
   const filenameOnly = filename.split(/[\\/]/).at(-1);
