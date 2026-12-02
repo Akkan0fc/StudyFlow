@@ -20,5 +20,6 @@ node_modules/
 # Local workspace and OS files
 /.agents/
 /.codex/
+/demo/
 .DS_Store
 Thumbs.db

@@ -2,13 +2,21 @@ import {examDates} from './exam-dates.mjs';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 const fail=(message,status=400)=>Object.assign(new Error(message),{status});
+const cleanHeader = line => line.trim().replace(/^#{1,6}\s+/, '').replace(/\*\*|__/g, '').trim();
+const unitPattern = /^(?:unit|module|chapter)\s+[\divxlc]+\b/i;
+const codeLinePattern = /^([a-z]{2,6}[- ]?\d{2,4}[a-z]?)\s*[:–—-]\s*(.+)$/i;
+const nonCodePrefix = /^(?:unit|module|chapter|week|lecture|session|topic|part|page|semester|sem|year|term)\b/i;
+function splitInlineCode(raw) {
+  const inline = raw.match(/^(.*?)\s*[(\[]\s*([a-z]{2,6}[- ]?\d{2,4}[a-z]?)\s*[)\]]\s*$/i);
+  if (inline && inline[1].trim()) return {name:inline[1].trim(), code:inline[2].trim().toUpperCase()};
+  return {name:raw.trim(), code:''};
+}
 // Prefer a labelled course title over the document heading (often a university name).
 function syllabusTitle(lines) {
-  const header = lines.slice(0, 40).map(line => line.trim().replace(/^#{1,6}\s+/, '').replace(/\*\*|__/g, '').trim());
-  const label = /^(?:(?:course|subject|paper)\s+(?:name|title)\b\s*[:–—-]?\s*|(?:course|subject|paper)\s*[:–—-]\s*)(.*)$/i;
-  const unit = /^(?:unit|module|chapter)\s+[\divxlc]+\b/i;
-  const generic = /^(?:syllabus|course outline|course content|topics?|credits?|semester|course code|course outcomes?|learning outcomes?|department|faculty|school|university|institute|programme|program)\b/i;
-  const usable = name => name && name.length <= 120 && /\p{L}/u.test(name) && !generic.test(name) && !unit.test(name);
+  const header = lines.slice(0, 40).map(cleanHeader);
+  const label = /^(?:(?:course|subject|paper)\s+(?:name|title|[\divxlc]+)\b\s*[:–—-]?\s*|(?:course|subject|paper)\s*[:–—-]\s*)(.*)$/i;
+  const generic = /^(?:syllabus|course outline|course content|topics?|credits?|semester|course code|subject code|paper code|course outcomes?|course objectives?|learning outcomes?|prerequisites?|pre-requisites?|textbooks?|references?|assessment|evaluation|grading|department|faculty|school|university|institute|programme|program|curriculum|academic year|b\.?tech\b|m\.?tech\b|b\.?sc\b|m\.?sc\b|b\.?c\.?a\b|m\.?c\.?a\b|b\.?b\.?a\b|m\.?b\.?a\b|b\.?e\.?\b|degree\b|page\s*\d|table of contents)\b/i;
+  const usable = name => name && name.length <= 120 && /\p{L}/u.test(name) && !generic.test(name) && !unitPattern.test(name);
   for (const [index, line] of header.entries()) {
     const match = line.match(label);
     if (!match) continue;
@@ -17,27 +25,36 @@ function syllabusTitle(lines) {
       while (end + 1 < header.length && !header[end + 1]) end++;
       end++;
     }
-    const name = match[1] || header[end];
-    if (usable(name) && !label.test(name)) return {name, start:index, end};
+    const raw = match[1] || header[end];
+    if (usable(raw) && !label.test(raw)) return {...splitInlineCode(raw), start:index, end};
+  }
+  for (const [index, line] of header.entries()) {
+    if (nonCodePrefix.test(line)) continue;
+    const match = line.match(codeLinePattern);
+    if (match && usable(match[2])) {
+      const parsed = splitInlineCode(match[2]);
+      return {name:parsed.name, code:parsed.code || match[1].trim().toUpperCase(), start:index, end:index};
+    }
   }
   for (const [index, line] of header.entries()) {
     const match = line.match(/^(?:syllabus|course outline)\s*(?:for\s+|[:–—-]\s*)(.+)$/i)
       || line.match(/^(.+?)\s+(?:[-–—:]\s*)?(?:syllabus|course outline)$/i);
-    if (match && usable(match[1])) return {name:match[1].trim(), start:index, end:index};
+    if (match && usable(match[1])) return {...splitInlineCode(match[1]), start:index, end:index};
   }
   const first = header.findIndex(line => line && !generic.test(line));
-  const name = header[first];
-  const next = header.slice(first + 1).find(Boolean) || '';
-  if (usable(name) && !/^[-*•\d]/.test(name) && !/\b(?:university|college|institute)\b/i.test(name) &&
-      (/^#\s/.test(lines[first].trim()) || unit.test(next) || /^(?:syllabus|course outline)$/i.test(next))) {
-    return {name, start:first, end:first};
+  const raw = header[first];
+  const after = header.slice(first + 1).filter(Boolean).slice(0, 4);
+  if (usable(raw) && !/^[-*•\d]/.test(raw) && !/\b(?:university|college|institute)\b/i.test(raw) &&
+      (/^#{1,2}\s/.test(lines[first].trim()) || after.some(line => unitPattern.test(line) ||
+        /^(?:syllabus|course outline|course code|subject code|credits?|exam(?:ination)?\s+date)\b/i.test(line)))) {
+    return {...splitInlineCode(raw), start:first, end:first};
   }
 }
 export function topicCandidates(text) {
   const warnings=[],topics=[],seen=new Set();
   for(let line of text.replace(/\r/g,'').split(/\n|[;•●]/)) {
     line=line.trim().replace(/^\s*(?:[-*–▪]\s*|\d+(?:\.\d+)*[.)]?\s+|[a-z][.)]\s+)/i,'').replace(/^#{1,6}\s*/,'');
-    if(/^(?:syllabus|course (?:outline|content|code|title|outcomes)|references|textbooks|assessment|credits|page\s*\d|total hours|learning outcomes)\b/i.test(line))continue;
+    if(/^(?:syllabus|course (?:outline|content|code|title|name|outcomes|objectives)|(?:subject|paper)\s+(?:code|title|name)|references|textbooks|assessment|evaluation|credits|page\s*\d|total hours|learning outcomes|prerequisites?|pre-requisites?|semester\b|academic year\b|department of\b|school of\b)\b/i.test(line))continue;
     line=line.replace(/^(?:unit|module|chapter)\s+[\divxlc]+\s*[:–—.-]?\s*/i,'').replace(/\s*\(\d+\s*(?:hours?|hrs?|lectures?)\)\s*$/i,'').trim();
     if(line.length<3 || /^[-\d\s/]+$/.test(line))continue;
     if(line.length>200){warnings.push('Some long lines need editing; only their first 200 characters were suggested.');line=line.slice(0,200);}
@@ -66,26 +83,36 @@ export async function extractSyllabus({filename,base64,kind='syllabus'}={}) {
   if (kind === 'dates') return {dates:examDates(text), text};
   const filenameOnly = filename.split(/[\\/]/).at(-1);
   const lines = text.split(/\r\n?|\n/);
-  const explicitHeading = /^[#*\s]*(?:course|subject|paper)\s*(?:(?:name|title)\b|:)/i;
+  const explicitHeading = /^[#*\s]*(?:course|subject|paper)\s*(?:(?:name|title|[\divxlc]+)\b\s*[:–—-]?|[:–—-])/i;
+  const isCodeHeading = line => !nonCodePrefix.test(cleanHeader(line)) && codeLinePattern.test(cleanHeader(line)) && Boolean(syllabusTitle([line]));
   const markdownHeading = /^#\s+(.+)/;
-  const headers = lines.some(line=>explicitHeading.test(line)) ? explicitHeading : markdownHeading;
+  const subHeading = /^##\s+(.+)/;
+  const isCourseStart = lines.some(line => explicitHeading.test(line))
+    ? line => explicitHeading.test(line)
+    : lines.some(isCodeHeading)
+      ? isCodeHeading
+      : lines.some(line => markdownHeading.test(line) && syllabusTitle([line]))
+        ? line => markdownHeading.test(line) && Boolean(syllabusTitle([line]))
+        : line => subHeading.test(line) && Boolean(syllabusTitle([line]));
   const sections = [];
   let section = [], hasHeader = false;
   for (const line of lines) {
-    if (headers.test(line) && (headers === explicitHeading || syllabusTitle([line]))) {
+    if (isCourseStart(line)) {
       if (hasHeader) { sections.push(section); section = []; }
+      else section = section.filter(prev => /\b(?:course|subject|paper)\s+code\b/i.test(prev));
       hasHeader = true;
     }
     section.push(line);
   }
   sections.push(section);
+  const examLinePattern = /\b(?:exam(?:ination)?\s+date\b|date of exam\b|(?:final|mid[- ]?term|end[- ]?term)?\s*exam(?:ination)?\s*[:–-])/i;
   const courses = sections.map(lines => {
     const title = syllabusTitle(lines);
     const content = lines.filter((line, i) => !(title && i >= title.start && i <= title.end)
-      && !/^\s*(?:exam(?:ination)?\s+date|date of exam)\b/i.test(line)).join('\n');
-    const examLines = lines.filter(line => /\b(?:exam(?:ination)?\s+date|date of exam)\b/i.test(line));
+      && !/^\s*(?:exam(?:ination)?\s+date\b|date of exam\b|(?:final|mid[- ]?term|end[- ]?term)?\s*exam(?:ination)?\s*[:–-])/i.test(line)).join('\n');
+    const examLines = lines.filter(line => examLinePattern.test(line));
     const dates = [...new Set(examDates(examLines.join('\n')).map(row => row.date))];
-    const code = lines.join('\n').match(/\b(?:course|subject|paper)\s+code\s*[:–-]?\s*([a-z]{2,}[- ]?\d[\w-]*)/i)?.[1] || '';
+    const code = title?.code || lines.join('\n').match(/\b(?:course|subject|paper)\s+code\s*[:–-]?\s*([a-z]{2,}[- ]?\d[\w-]*)/i)?.[1] || '';
     return {subjectName:title?.name || '', code, examDate:dates.length===1 ? dates[0] : '', ...topicCandidates(content)};
   });
   return {filename:filenameOnly, text, ...courses[0], courses,

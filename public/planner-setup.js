@@ -27,7 +27,7 @@ export function createSetup({state, post, esc, icon, render, toast, isoDate, mon
   }
   function courseCard(course,i) {
     return `<article class="setup-course" data-course="${i}">
-      <div class="setup-course-heading"><label class="field"><span>Subject</span><input data-key="name" maxlength="120" required value="${esc(course.name)}"></label>
+      <div class="setup-course-heading"><label class="field"><span>Subject${course.autoDetected?' (auto-detected)':''}${course.code?' · '+esc(course.code):''}</span><input data-key="name" maxlength="120" required value="${esc(course.name)}"></label>
       <label class="field"><span>Exam date</span><input data-key="examDate" type="date" required value="${esc(course.examDate)}"></label>
       <button type="button" class="icon-button" data-setup-action="remove" aria-label="Remove ${esc(course.name)}">${icon('close',16)}</button></div>
       ${dates.length && !course.examDate ? `<label class="field"><span>Choose from the date sheet</span><select data-key="sheetDate"><option value="">Select an exam</option>${dates.map(row=>`<option value="${esc(row.date)}">${esc(row.label)}</option>`).join('')}</select></label>` : ''}
@@ -123,21 +123,26 @@ export function createSetup({state, post, esc, icon, render, toast, isoDate, mon
         matchDates();
         if (!dates.length) throw new Error('No dates with a year were found. Enter the exam dates beside your subjects.');
       } else {
+        let detected = 0;
         for (const file of files) {
           const result = await readDocument(file,'syllabus');
           for (const course of result.courses) {
+            if (course.subjectName) detected++;
             const name = course.subjectName || file.name.replace(/\.[^.]+$/,'').replace(/[_-]/g,' ');
             const existing = form.courses.find(item => course.subjectName && normalize(item.name) === normalize(name));
             if (existing) {
               existing.topics = [...new Set([...existing.topics,...course.topics])];
               existing.syllabusDate ||= course.examDate;
+              existing.code ||= course.code;
+              existing.autoDetected ||= Boolean(course.subjectName);
               continue;
             }
-            form.courses.push({name,
+            form.courses.push({name, autoDetected:Boolean(course.subjectName),
               code:course.code, topics:course.topics, examDate:course.examDate, syllabusDate:course.examDate, warnings:course.warnings});
           }
           matchDates();
         }
+        toast(detected ? `Auto-detected ${detected} subject${detected>1?'s':''} from syllabus.` : 'Syllabus loaded. Review the subject name.');
       }
     });
   });

@@ -39,3 +39,19 @@ test('unallocated syllabus topics are explicit even with full hour coverage',()=
   const plan=generatePlan({startDate:'2026-11-09',endDate:'2026-11-09',sessionMinutes:50,breakMinutes:5,maxDailyHours:1,preferredTime:'balanced',blockedDates:[],availability:[{day:1,start:'17:00',end:'18:00'}],subjects:[{id:'x',name:'Course',examDate:'2026-11-10',hours:0.5,priority:2,difficulty:2,topics:['Arrays','Trees','Graphs']}]});
   assert.equal(plan.stats.coveragePercent,100);assert.ok(plan.warnings.some(w=>w.includes('2 syllabus topic(s)')));
 });
+test('auto-detects subjects from course codes, numbered labels, boilerplate headers and inline codes',async()=>{
+  const multi = await extractSyllabus(upload('sem4.txt',
+    'Bennett University\nSchool of Engineering\nB.Tech CSE\nCS201: Data Structures and Algorithms\nUnit I: Asymptotic Analysis\nUnit II: Trees and Graphs\nCSET202 - Operating Systems\nExam: 15 Dec 2026\nUnit I: CPU Scheduling\nUnit II: Virtual Memory'));
+  assert.deepEqual(multi.courses.map(c=>c.subjectName), ['Data Structures and Algorithms','Operating Systems']);
+  assert.deepEqual(multi.courses.map(c=>c.code), ['CS201','CSET202']);
+  assert.equal(multi.courses[1].examDate, '2026-12-15');
+  assert.deepEqual(multi.courses[0].topics, ['Asymptotic Analysis','Trees and Graphs']);
+  const numbered = await extractSyllabus(upload('sheet.txt',
+    'Subject 1: Computer Networks (CS301)\nUnit I: OSI Model\nSubject 2: Database Management Systems\nCredits: 4\nUnit I: Normalization'));
+  assert.deepEqual(numbered.courses.map(c=>c.subjectName), ['Computer Networks','Database Management Systems']);
+  assert.equal(numbered.courses[0].code, 'CS301');
+  const plainWithMeta = await extractSyllabus(upload('plain.txt',
+    'University of Technology\nB.Tech Computer Science\nSemester IV\nCompiler Design\nCourse Code: CS401\nCredits: 3\nUnit I: Lexical Analysis'));
+  assert.equal(plainWithMeta.subjectName, 'Compiler Design');
+  assert.equal(plainWithMeta.code, 'CS401');
+});
