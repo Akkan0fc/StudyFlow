@@ -7,3 +7,12 @@ test('fourth focus round leads to long break',()=>{const t=tick(toggleTimer({...
 test('break returns to focus without counting another round',()=>{const t=tick(toggleTimer({...newTimer(),phase:'short',remainingMs:300000,rounds:1},0),300000);assert.equal(t.phase,'focus');assert.equal(t.rounds,1);});
 test('reload uses saved deadline instead of extending session',()=>{const t=restoreTimer(JSON.parse(JSON.stringify(toggleTimer(newTimer(),1000))),61000);assert.equal(timeLeft(t,61000),1440000);assert.equal(tick(t,1600000).phase,'short');});
 test('invalid stored settings reset safely and reset does not count work',()=>{assert.deepEqual(restoreTimer({settings:{focus:-1}}),newTimer());const t=resetPhase(toggleTimer(newTimer(),0));assert.equal(t.rounds,0);assert.equal(t.running,false);assert.equal(t.remainingMs,1500000);});
+test('linked session overrides focus duration and emits completedSessionId on expiry',()=>{
+  let t=resetPhase({...newTimer(),sessionId:'s1',sessionDuration:44});
+  assert.equal(t.remainingMs,44*60000);
+  t=toggleTimer(t,0);
+  const done=tick(t,44*60000);
+  assert.equal(done.completedSessionId,'s1');
+  assert.equal(done.focusMinutes,44);
+  assert.equal(done.phase,'short');
+});

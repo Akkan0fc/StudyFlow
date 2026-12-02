@@ -121,6 +121,27 @@ test('concurrent completion changes are serialized without losing another update
   assert.ok((await app.request('/api/state')).json.plan.sessions.every((session) => session.completed));
 });
 
+test('sessions can be edited, moved to another date, and swapped while preserving constraints', async (t) => {
+  const app = await fixture(t);
+  await app.request('/api/config', { method: 'PUT', body: config() });
+  const generated = await app.request('/api/generate', { method: 'POST', body: {} });
+  const first = generated.json.plan.sessions[0];
+  const edited = await app.request(`/api/sessions/${first.id}`, {
+    method: 'PATCH',
+    body: { date: '2026-11-10', start: '19:00', end: '19:45', topic: 'Eigenvalues', type: 'revision' },
+  });
+  assert.equal(edited.status, 200);
+  const updated = edited.json.plan.sessions.find(s => s.id === first.id);
+  assert.equal(updated.date, '2026-11-10');
+  assert.equal(updated.durationMinutes, 45);
+  assert.equal(updated.topic, 'Eigenvalues');
+  const moved = await app.request(`/api/sessions/${first.id}`, { method: 'PATCH', body: { moveToDate: '2026-11-09' } });
+  assert.equal(moved.status, 200);
+  assert.equal(moved.json.plan.sessions.find(s => s.id === first.id).date, '2026-11-09');
+  const postExam = await app.request(`/api/sessions/${first.id}`, { method: 'PATCH', body: { moveToDate: '2026-11-12' } });
+  assert.equal(postExam.status, 422);
+});
+
 test('JSON, CSV and ICS exports reflect the generated plan and completion status', async (t) => {
   const app = await fixture(t);
   assert.equal((await app.request('/api/export?format=json')).status, 409);

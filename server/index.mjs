@@ -7,9 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { resolve, dirname, extname } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { openStore } from './store.mjs';
-import { validateInput, generatePlan } from './scheduler.mjs';
+import { validateInput, generatePlan, evaluatePlan } from './scheduler.mjs';
 import { prompts, outputSchema, buildPrompt } from './prompts.mjs';
-import { aiStatus, generateWithAI } from './ai.mjs';
+import { aiStatus, generateWithAI, summarize } from './ai.mjs';
 import { runEvaluation } from './evaluate.mjs';
 import { exportCSV, exportICS } from './exports.mjs';
 import { interpretChat } from './chat.mjs';
@@ -26,6 +26,72 @@ function chatMessage(chat, role, text, mode) {
   chat.messages = chat.messages.slice(-60);
 }
 const sessionIdentity = session => JSON.stringify([session.subjectId, session.date, session.start, session.end, session.topic, session.type]);
+const toMins = clock => { const [h, m] = String(clock).split(':').map(Number); return h * 60 + m; };
+const toClock = mins => [Math.floor(mins / 60), mins % 60].map(n => String(n).padStart(2, '0')).join(':');
+const isRealDate = d => typeof d === 'string' && /^\d{4}-\d\d-\d\d$/.test(d) && Number.isFinite(Date.parse(d + 'T00:00:00Z')) && new Date(Date.parse(d + 'T00:00:00Z')).toISOString().startsWith(d + 'T');
+function editPlanSession(plan, sessionId, body) {
+  if (body.completed !== undefined && typeof body.completed !== 'boolean') throw fail('completed must be true or false.');
+  const session = plan?.sessions.find(s => s.id === sessionId);
+  if (!session) throw fail('Study session not found. Generate a plan first.', 404);
+  const subjects = new Map((plan.input?.subjects || []).map(s => [s.id, s]));
+  const hasScheduleEdit = ['swapWithId', 'moveToDate', 'date', 'start', 'end', 'topic', 'type', 'reason'].some(k => body[k] !== undefined);
+  if (body.swapWithId !== undefined) {
+    if (typeof body.swapWithId !== 'string' || !body.swapWithId) throw fail('Choose another session to swap with.');
+    const target = plan.sessions.find(s => s.id === body.swapWithId);
+    if (!target) throw fail('Target session not found.', 404);
+    if (target.id === session.id) throw fail('Cannot swap a session with itself.');
+    const sExam = subjects.get(session.subjectId)?.examDate, tExam = subjects.get(target.subjectId)?.examDate;
+    if (sExam && target.date >= sExam) throw fail(`${session.subjectName} cannot move on or after its exam (${sExam}).`, 422);
+    if (tExam && session.date >= tExam) throw fail(`${target.subjectName} cannot move on or after its exam (${tExam}).`, 422);
+    for (const k of ['date', 'start', 'end', 'durationMinutes']) {
+      const tmp = session[k]; session[k] = target[k]; target[k] = tmp;
+    }
+  } else if (body.moveToDate !== undefined) {
+    const date = body.moveToDate;
+    if (!isRealDate(date)) throw fail('Choose a valid YYYY-MM-DD date.');
+    const exam = subjects.get(session.subjectId)?.examDate;
+    if (exam && date >= exam) throw fail(`${session.subjectName} cannot move on or after its exam (${exam}).`, 422);
+    const gap = plan.input?.breakMinutes ?? 10;
+    const sameDay = plan.sessions.filter(s => s.id !== session.id && s.date === date).sort((a, b) => a.start.localeCompare(b.start));
+    const dur = session.durationMinutes;
+    const fits = (sMin, eMin) => eMin <= 1440 && sameDay.every(o => eMin + gap <= toMins(o.start) || sMin >= toMins(o.end) + gap);
+    let startMin = toMins(session.start);
+    if (!fits(startMin, startMin + dur)) {
+      const candidates = [plan.input?.availability?.find(w => w.day === new Date(date + 'T12:00:00Z').getUTCDay())?.start || session.start, ...sameDay.map(o => toClock(toMins(o.end) + gap))];
+      const found = candidates.map(toMins).sort((a, b) => a - b).find(c => fits(c, c + dur));
+      if (found === undefined) throw fail(`No free ${dur}-minute slot fits on ${date}.`, 422);
+      startMin = found;
+    }
+    session.date = date; session.start = toClock(startMin); session.end = toClock(startMin + dur);
+  } else if (hasScheduleEdit) {
+    const date = body.date !== undefined ? body.date : session.date;
+    const start = body.start !== undefined ? body.start : session.start;
+    const end = body.end !== undefined ? body.end : session.end;
+    const topic = body.topic !== undefined ? String(body.topic).trim() : session.topic;
+    const type = body.type !== undefined ? body.type : session.type;
+    const reason = body.reason !== undefined ? String(body.reason).trim() : session.reason;
+    if (!isRealDate(date)) throw fail('Choose a valid YYYY-MM-DD date.');
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(start) || !/^(([01]\d|2[0-3]):[0-5]\d|24:00)$/.test(end)) throw fail('Enter valid HH:MM start and end times.');
+    const sMin = toMins(start), eMin = toMins(end), dur = eMin - sMin;
+    if (dur < 5 || dur > 360) throw fail('Session duration must be between 5 and 360 minutes.');
+    if (!topic || topic.length > 200) throw fail('Topic must be 1–200 characters.');
+    if (!['study', 'revision'].includes(type)) throw fail('Session type must be study or revision.');
+    if (reason.length > 400) throw fail('Study method must be up to 400 characters.');
+    const exam = subjects.get(session.subjectId)?.examDate;
+    if (exam && date >= exam) throw fail(`${session.subjectName} must be scheduled before its exam (${exam}).`, 422);
+    const overlap = plan.sessions.find(o => o.id !== session.id && o.date === date && !(eMin <= toMins(o.start) || sMin >= toMins(o.end)));
+    if (overlap) throw fail(`Overlaps with ${overlap.subjectName} (${overlap.start}–${overlap.end}).`, 422);
+    Object.assign(session, { date, start, end, durationMinutes: dur, topic, type, reason });
+  }
+  if (body.completed !== undefined) session.completed = body.completed;
+  if (hasScheduleEdit) {
+    plan.sessions.sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
+    if (plan.input) {
+      plan.checks = evaluatePlan(plan.input, plan.sessions);
+      Object.assign(plan, summarize(plan.input, plan.sessions));
+    }
+  }
+}
 function send(res, status, value, type = 'application/json; charset=utf-8', headers = {}) {
   res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'", ...headers });
@@ -262,10 +328,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || resolve(root
         }
         const sessionMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)$/);
         if (req.method === 'PATCH' && sessionMatch) {
-          if (typeof body.completed !== 'boolean') throw fail('completed must be true or false.');
-          const session = state.plan?.sessions.find(s => s.id === decodeURIComponent(sessionMatch[1]));
-          if (!session) throw fail('Study session not found. Generate a plan first.', 404);
-          session.completed = body.completed;
+          editPlanSession(state.plan, decodeURIComponent(sessionMatch[1]), body);
           await store.save(state);
           return send(res, 200, { plan: state.plan });
         }
@@ -317,7 +380,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   server.on('error', error => { console.error(error.code === 'EADDRINUSE' ? `Port ${port} is already in use. Close the existing server or set another PORT in .env.` : error.message); process.exitCode = 1; });
   const host = process.env.HOST || '0.0.0.0';
   server.listen(port, host, () => {
-    console.log(`StudyFlow is ready at http://${host}:${port}`);
+    console.log(`StudyFlow is ready at http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);
     console.log('AI provider settings are available inside the app.');
   });
 }
