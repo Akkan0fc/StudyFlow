@@ -1,4 +1,4 @@
-import { requestProvider, publicProvider, providerFromEnv } from './provider.mjs';
+import { requestProvider, publicProvider, providerFromEnv, parseJsonResponse } from './provider.mjs';
 import { randomUUID } from 'node:crypto';
 import { buildPrompt, outputSchema } from './prompts.mjs';
 import { evaluatePlan } from './scheduler.mjs';
@@ -6,9 +6,8 @@ import { evaluatePlan } from './scheduler.mjs';
 export function aiStatus(env = process.env, provider) { const s=publicProvider(provider || providerFromEnv(env)); return {configured:s.configured,provider:s.provider,model:s.model || null}; }
 
 export function parseOutput(text) {
-  const clean = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   let parsed;
-  try { parsed = JSON.parse(clean); } catch { throw new Error('The model response was not valid JSON.'); }
+  try { parsed = parseJsonResponse(text); } catch { throw new Error('The model response was not valid JSON.'); }
   if (!parsed || !Array.isArray(parsed.sessions) || parsed.sessions.length > 3000 || !Array.isArray(parsed.warnings) || parsed.warnings.length > 100) {
     throw new Error('The model response must contain sessions (at most 3000) and warnings arrays.');
   }
@@ -67,7 +66,7 @@ export async function generateWithAI(input, version, { env = process.env, fetchI
       checks.push({ id: 'topic-grounding', label: 'Topics grounded in student input', passed: grounded, details: grounded ? 'Every topic comes from the supplied subject data.' : 'The model introduced an unknown topic.' });
       if (failed.length || !grounded) error = 'The AI timetable failed independent constraint checks and was not accepted.';
     } catch (caught) {
-      error = caught.name === 'TimeoutError' || caught.name === 'AbortError' ? 'OpenAI timed out. Try a smaller plan.' : caught.message;
+      error = caught.name === 'TimeoutError' || caught.name === 'AbortError' ? 'AI request timed out. Try a smaller plan.' : caught.message;
       // A model repair cannot correct a network, timeout, or provider transport failure.
       if (caught.noRepair || (transportFailure && caught.noRepair !== false)) index = limit;
     }

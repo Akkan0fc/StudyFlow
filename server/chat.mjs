@@ -1,4 +1,4 @@
-import { requestProvider, publicProvider, providerFromEnv } from './provider.mjs';
+import { requestProvider, publicProvider, providerFromEnv, parseJsonResponse } from './provider.mjs';
 import { randomUUID } from 'node:crypto';
 import { validateInput } from './scheduler.mjs';
 
@@ -185,7 +185,7 @@ export async function interpretChat(message, input, history = [], { mode = 'loca
     const {rawOutput:raw} = await requestProvider({provider,env,fetchImpl,instructions:CHAT_PROMPT, maxOutputTokens:6000, schema:outputSchema,schemaName:'study_planner_chat',input:JSON.stringify({currentDate:currentDate(),timezone:'Asia/Kolkata',config,history:history.slice(-12),message})});
     if (typeof raw !== 'string' || !raw || raw.length > 60000) throw fail('AI chat returned no usable structured response.');
     let parsed;
-    try { parsed = JSON.parse(raw); } catch { throw fail('AI chat returned invalid JSON. Please rephrase the request.'); }
+    try { parsed = parseJsonResponse(raw); } catch { throw fail('AI chat returned invalid JSON. Please rephrase the request.'); }
     if (!isObject(parsed) || Object.keys(parsed).length !== 2 || typeof parsed.reply !== 'string' || !parsed.reply.trim() || parsed.reply.length > 4000 || !Array.isArray(parsed.actions)) throw fail('AI chat returned an invalid response format. Please rephrase the request.');
     return applyActions(config, parsed.actions, parsed.reply, 'ai');
   } catch (error) {

@@ -4,7 +4,7 @@ import {mkdtemp,rm,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,dirname,resolve,basename} from 'node:path';
 import {createApp} from '../server/index.mjs';
-import {normalizeProvider,publicProvider,requestProvider,validateEndpoint} from '../server/provider.mjs';
+import {normalizeProvider,publicProvider,requestProvider,validateEndpoint,providerFromEnv,detectProviderFromKey,parseJsonResponse} from '../server/provider.mjs';
 import {sampleConfig} from '../server/defaults.mjs';
 import {generatePlan,validateInput} from '../server/scheduler.mjs';
 const custom=()=>({provider:'custom',protocol:'chat-completions',endpoint:'https://model.example/v1/chat/completions',model:'test-model',apiKey:'test-secret',structuredOutputs:false});
@@ -63,4 +63,57 @@ test('invalid uploads and invalid provider settings preserve existing planner st
   assert.equal((await app.req('/api/syllabus/extract','POST',{filename:'fake.pdf',base64:Buffer.from('not a pdf').toString('base64')})).status,422);
   assert.equal((await app.req('/api/provider','PUT',{...custom(),endpoint:'http://remote.example/api'})).status,400);
   assert.deepEqual((await app.req('/api/state')).body,before);
+});
+test('Gemini, Anthropic, Groq, Ollama presets and key auto-detection work cleanly',async t=>{
+  assert.equal(detectProviderFromKey('AIzaSyDemoKey123'),'gemini');
+  assert.equal(detectProviderFromKey('sk-ant-api03-demo'),'anthropic');
+  assert.equal(detectProviderFromKey('gsk_demo_key'),'groq');
+  assert.equal(detectProviderFromKey('sk-or-v1-demo'),'openrouter');
+  assert.equal(detectProviderFromKey('sk-proj-demo'),'openai');
+
+  const envGemini=providerFromEnv({GEMINI_API_KEY:'AIzaDemo'});
+  assert.equal(envGemini.provider,'gemini');assert.equal(envGemini.protocol,'gemini');assert.equal(envGemini.model,'gemini-2.5-flash');
+  const envAuto=providerFromEnv({AI_API_KEY:'gsk_auto_demo'});
+  assert.equal(envAuto.provider,'groq');assert.equal(envAuto.protocol,'chat-completions');
+
+  let gemReq;
+  const gemOut=await requestProvider({
+    provider:{provider:'gemini',protocol:'gemini',endpoint:'',model:'gemini-2.5-flash',apiKey:'AIzaSecret',structuredOutputs:true},
+    instructions:'System rules',input:'Make plan',
+    schema:{type:'object',additionalProperties:false,properties:{reply:{type:'string'},note:{type:['string','null'],enum:['a',null]}}},
+    fetchImpl:async(url,opts)=>{
+      gemReq={url,headers:opts.headers,body:JSON.parse(opts.body)};
+      return {ok:true,json:async()=>({candidates:[{finishReason:'STOP',content:{parts:[{text:'{"reply":"ok","note":null}'}]}}],usageMetadata:{promptTokenCount:10}})};
+    }
+  });
+  assert.equal(gemReq.url,'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent');
+  assert.equal(gemReq.headers['x-goog-api-key'],'AIzaSecret');
+  assert.equal(gemReq.body.generationConfig.responseSchema.additionalProperties,undefined);
+  assert.equal(gemReq.body.generationConfig.responseSchema.properties.note.nullable,true);
+  assert.equal(gemOut.rawOutput,'{"reply":"ok","note":null}');
+
+  let claudeReq;
+  const claudeOut=await requestProvider({
+    provider:{provider:'anthropic',protocol:'anthropic',endpoint:'',model:'claude-sonnet-4-20250514',apiKey:'sk-ant-secret',structuredOutputs:false},
+    instructions:'System rules',input:'Make plan',schema:{type:'object'},
+    fetchImpl:async(url,opts)=>{
+      claudeReq={url,headers:opts.headers,body:JSON.parse(opts.body)};
+      return {ok:true,json:async()=>({stop_reason:'end_turn',content:[{type:'text',text:'```json\n{"reply":"claude ok"}\n```'}]})};
+    }
+  });
+  assert.equal(claudeReq.url,'https://api.anthropic.com/v1/messages');
+  assert.equal(claudeReq.headers['x-api-key'],'sk-ant-secret');
+  assert.equal(claudeReq.headers['anthropic-version'],'2023-06-01');
+  assert.deepEqual(parseJsonResponse(claudeOut.rawOutput),{reply:'claude ok'});
+  assert.deepEqual(parseJsonResponse('Here is the JSON:\n{"ok":true}\nThanks!'),{ok:true});
+
+  const app=await fixture(t,async(_,opts)=>{
+    const body=JSON.parse(opts.body);
+    assert.ok(body.max_tokens<=8192);
+    return {ok:true,json:async()=>({choices:[{finish_reason:'stop',message:{content:'```json\n{"reply":"Groq ready.","actions":[]}\n```'}}]})};
+  });
+  await app.req('/api/provider','PUT',{provider:'groq',protocol:'chat-completions',endpoint:'',model:'llama-3.3-70b-versatile',apiKey:'gsk_test',structuredOutputs:false});
+  const chat=await app.req('/api/chat','POST',{mode:'ai',message:'What are my settings?'});
+  assert.equal(chat.status,200);
+  assert.equal(chat.body.chat.messages.at(-1).text,'Groq ready.');
 });

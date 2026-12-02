@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {validateInput, evaluatePlan} from './scheduler.mjs';
 import {summarize} from './ai.mjs';
+import {parseJsonResponse} from './provider.mjs';
 
 const dayMs = 86400000;
 const fail = message => { throw Object.assign(new Error(message), {status:422}); };
@@ -78,7 +79,7 @@ ${JSON.stringify(courses)}`;
 
 export function applyTimetable(draft, answer, source, model = null) {
   if (typeof answer === 'string') {
-    try { answer = JSON.parse(answer.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'')); }
+    try { answer = parseJsonResponse(answer); }
     catch { fail('The answer must be valid JSON. Paste the JSON block or upload studyflow-plan.json.'); }
   }
   if (answer?.draftId !== draft.id) fail('This answer belongs to a different prompt. Use the current prompt and its draftId.');
